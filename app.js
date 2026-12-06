@@ -62,6 +62,9 @@ function fill(text) {
     return (start || "") + (start !== undefined ? n[0].toUpperCase() + n.slice(1) : n);
   });
 }
+function generic(text) {
+  return (text || "").replace(/(^|[.!?]\s+)?\{(younger|older)\}/g, (m, start) => (start || "") + (start !== undefined ? "Your brother or sister" : "your brother or sister"));
+}
 function speak(text) {
   if (!S.speak || !("speechSynthesis" in window)) return;
   speechSynthesis.cancel();
@@ -308,11 +311,11 @@ async function send(labels, what) {
   const t = topic(S.code);
   const titles = {body: "How my body feels", help: "What might help", battery: "My battery", bodymap: "Body map",
                   tell: "Message", nownext: "Now and next"};
-  const name = (S.name || "").trim();
   const msg = {
     topic: t,
-    title: (name ? name + ": " : "") + (titles[what] || "Cards"),
-    message: labels.map(l => ownLabels().has(l) ? "My own card" : fill(l)).join(", "),
+    // no names and no typed words leave the device: the grown-up knows whose device it is from the code
+    title: titles[what] || "Cards",
+    message: labels.map(l => ownLabels().has(l) ? "My own card" : generic(l)).join(", "),
     priority: 3,
     actions: REPLIES.map(r => ({action: "http", label: r, url: `${SERVER}/${t}-r`,
                                                              method: "POST", body: r, clear: true})),
@@ -691,7 +694,6 @@ function setup(first) {
         h("div", {class: "opts"}, modes.map(([m, lab, hint]) => h("button", {class: "opt", "aria-pressed": draft.mode === m ? "true" : "false",
                                                                           onclick: () => { draft.mode = m; draw(); }}, lab, h("br"), h("small", {}, hint)))),
         isKid ? [
-          field("Name to show on messages (optional)", "name", "An initial is enough. Only goes in messages you choose to send."),
           field("Brother’s or sister’s name (optional)", "other", "Used in a couple of cards. Leave blank for “your brother or sister”."),
           field("Message code from the grown-up’s phone (optional)", "code",
                 "On the grown-up’s phone, open this app in Grown-up mode, then Messages from children, then Add a child’s device. Type or paste the code here. Leave blank to turn messages off.",
@@ -716,14 +718,18 @@ function setup(first) {
     if (draft.mode !== "adult" && c && c.length !== 20) { err.textContent = "That code doesn’t look right: it should be 20 letters and numbers."; return; }
     draft.code = c ? c.match(/.{4}/g).join("-") : "";
     const changedMode = draft.mode !== S.mode;
-    S = draft;
-    if (changedMode) { S.introDone = false; S.nn = null; S.did = null; }
-    save();
-    if (S.mode !== "adult" && !S.pinHash) return pin(() => S.introDone ? home() : intro(0), true);
+    if (changedMode) { draft.introDone = false; draft.nn = null; draft.did = null; }
+    delete draft.name;
+    const commit = () => { S = Object.assign(draft, {pinHash: S.pinHash}); save(); };
+    // a child's device is only saved once its PIN is confirmed, so nobody else can claim the PIN later
+    if (draft.mode !== "adult" && !S.pinHash) return pin(() => { commit(); S.introDone ? home() : intro(0); }, true);
+    commit();
     if (kid() && !S.introDone) return intro(0);
     home();
   }
   draw();
 }
 
-start();
+// refuse to run inside another site's frame (GitHub Pages can't send frame-ancestors)
+if (window.top !== window.self) app.replaceChildren(h("p", {}, "Open this app directly, not inside another page."));
+else start();
