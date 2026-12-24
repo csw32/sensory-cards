@@ -101,6 +101,41 @@ body.younger .big img { width: 110px; height: 110px; }
 .panel { border: 2px solid var(--line); border-radius: 16px; background: var(--card); padding: 14px 16px; margin-top: 14px; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 8px; }
+.big.wide { width: 100%; margin-top: 16px; }
+body.younger .big.wide { flex-direction: row; justify-content: center; }
+h2.say { margin: 16px 0 8px; font-size: 18px; }
+.saynow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.quick { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 2px; border-radius: 16px; border: 2px solid var(--line);
+         background: var(--card); font-weight: 700; font-size: 16px; line-height: 1.15; min-width: 0; }
+.quick .pic { width: min(72px, 80%); height: auto; aspect-ratio: 1; background: #fff; border-radius: 10px; }
+@media (max-width: 600px) { body.older .big { flex-direction: column; text-align: center; } body.older .big.wide { flex-direction: row; } }
+@media (min-width: 700px) { .pair .big img, body.younger .pair .big img { width: 170px; height: 170px; } .quick { font-size: 20px; } .quick .pic { width: 110px; } }
+
+/* I feel, I'd like */
+.chosen { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; font-weight: 700; }
+.chip .pic { width: 36px; height: 36px; border-radius: 50%; background: #fff; }
+.grid.four { grid-template-columns: repeat(2, 1fr); }
+.row.choices { margin-top: 16px; }
+.show .tile .head { font-size: 22px; font-weight: 700; padding-top: 10px; color: var(--ink); }
+@media (max-width: 600px) { body.older .grid.four .tile, body.older .grid.moves .tile { flex-direction: column; text-align: center; border-left-width: 2px; border-top: 10px solid var(--c); }
+  body.older .grid.four .pic, body.older .grid.moves .pic { width: 88px; height: 88px; margin: 10px auto 0; } body.older .grid.four .lab, body.older .grid.moves .lab { padding: 6px 8px 12px; font-size: 19px; }
+  .grid.moves { grid-template-columns: repeat(2, 1fr); } }
+
+/* movement ideas */
+.grid.moves .pic { background: #fff; }
+body.older .grid.moves .pic { width: 96px; height: 96px; }
+.tile .lab small { display: block; font-size: 15px; font-weight: 400; margin-top: 2px; }
+.move { text-align: center; max-width: 640px; margin: 0 auto; }
+.stage { position: relative; width: min(86vw, 46vh, 480px); aspect-ratio: 1; margin: 6px auto 12px; background: #fff; border-radius: 20px; border: 2px solid var(--line); overflow: hidden; }
+.stage img { position: absolute; inset: 4%; width: 92%; height: 92%; visibility: hidden; }
+.stage img.on { visibility: visible; }
+.stage.both { width: 100%; aspect-ratio: 2; display: flex; }
+.stage.both img { position: static; visibility: visible; width: 50%; height: auto; }
+.move .line { font-size: 24px; font-weight: 700; margin: 8px 0; }
+.move .safe { margin: 0 0 8px; }
+.move .now { font-size: 20px; min-height: 28px; }
+
 /* show screen: one big card per pick, nothing else */
 .show { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: stretch; margin-top: 8px; }
 .show .tile { flex-direction: column; text-align: center; border-left-width: 2px; border-top: 14px solid var(--c); min-height: 60vh; justify-content: center; }

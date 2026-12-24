@@ -8,10 +8,16 @@ const STORE = "cards.v1";
 const SEND_GAP_MS = 30000;          // one message every 30 seconds at most
 const DID_DELAY_MS = 3 * 60000;     // ask "Did it help?" from 3 minutes later
 const HOLD_MS = 3000;               // press and hold to open the grown-ups' area
+const MOVE_MS = 20000;              // a moving picture plays for this long, then stops: the moving happens off the screen
+const FRAME_MS = 1000;
 const REPLIES = ["Seen", "Coming", "In 10 minutes"];   // the only replies a child's screen will show
 const app = document.getElementById("app");
 let D = null;                       // data.json
-let S = load();                     // settings and local state for this device
+let DEV = load();                   // everything stored on this device
+// S is whose cards are open. On a child's device that is the device itself. On a grown-up's phone it can be one of
+// the children's views, each kept apart in DEV.views.
+let S = DEV.viewing && DEV.views && DEV.views[DEV.viewing] ? DEV.views[DEV.viewing] : DEV;
+let moveTimer = null;               // the moving picture, if one is playing
 let listener = null;                // reply stream from a grown-up
 let audio = null;                   // quiet sounds
 
@@ -20,7 +26,7 @@ function load() {
   try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) { return {}; }
 }
 function save() {
-  try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) { /* private mode: works until closed */ }
+  try { localStorage.setItem(STORE, JSON.stringify(DEV)); } catch (e) { /* private mode: works until closed */ }
 }
 function log(what, labels, how) {
   if (!S.history) return;
@@ -54,11 +60,16 @@ const mode = () => S.mode;
 const P = () => D.profiles[S.mode];
 const kid = () => S.mode === "younger" || S.mode === "older";
 const paired = () => kid() && !!S.code;
-const icon = (name, alt = "") => name ? h("img", {class: "pic", src: `icons/${name}.png`, alt, width: 256, height: 256}) : null;
+const guest = () => S !== DEV;      // a child's cards open on a grown-up's phone
+// the child's own picture if it has been drawn, otherwise the shared one
+const src = name => `icons/${(D.profiles[S.mode] && (D.profiles[S.mode].pics || {})[name]) || name}.png`;
+const icon = (name, alt = "") => name ? h("img", {class: "pic", src: src(name), alt, width: 256, height: 256}) : null;
+const isChoice = label => D.choices.some(c => c.label === label);
+const nameOf = which => (DEV.names || {})[which] || "";
 // {younger}/{older} stand for the children's names, which only exist on the devices
 function fill(text) {
-  return (text || "").replace(/(^|[.!?]\s+)?\{(younger|older)\}/g, (m, start) => {
-    const n = S.other || "your brother or sister";
+  return (text || "").replace(/(^|[.!?]\s+)?\{(younger|older)\}/g, (m, start, which) => {
+    const n = nameOf(which) || S.other || "your brother or sister";
     return (start || "") + (start !== undefined ? n[0].toUpperCase() + n.slice(1) : n);
   });
 }
@@ -77,8 +88,8 @@ function speak(text) {
 function homeButton() {
   return h("button", {class: "btn", onclick: home}, "‹ Home");
 }
-function header(title, sub, extra) {
-  return [h("div", {class: "bar"}, homeButton(), h("span", {class: "grow"}), extra || null),
+function header(title, sub, extra, back) {
+  return [h("div", {class: "bar"}, back ? h("button", {class: "btn", onclick: back}, "‹ Back") : homeButton(), h("span", {class: "grow"}), extra || null),
           h("h1", {}, title), sub ? h("p", {class: "sub"}, sub) : null];
 }
 function tile(c, opts = {}) {
@@ -105,37 +116,61 @@ async function start() {
 }
 
 // ---------- home ----------
+function bigButton(label, img, fn, cls) {
+  return h("button", {class: "big" + (cls ? " " + cls : ""), onclick: () => { speak(label); fn(); }}, h("img", {src: img, alt: ""}), label);
+}
 function home() {
   document.body.className = S.mode;
-  const kidMode = kid();
-  const items = [];
   if (S.mode === "adult") {
-    items.push(["How’s my body?", "body-ok", () => deck("body")],
-               ["What might help?", "quiet-place", () => deck("help")],
-               ["Messages from children", "grown-up-helps", messages],
-               ["Now and next", "whats-next", nownext],
-               ["Body map", "point-card", bodymap],
-               ["Quiet sounds", "music", sounds],
-               [P().intro_title, "look-cards", () => intro(0)]);
-  } else {
-    items.push([P().titles.body, "body-ok", () => deck("body")],
-               [P().titles.help, "quiet-place", () => deck("help")]);
-    if (paired()) items.push(["Tell a grown-up", "grown-up-helps", tell]);
-    items.push(["Now and next", "whats-next", nownext],
-               [D.battery.title, "low-battery", battery]);
-    if (S.mode === "older" || S.bodymap) items.push(["Body map", "point-card", bodymap]);
-    if (S.sounds) items.push(["Quiet sounds", "music", sounds]);
-    items.push([P().intro_title, "look-cards", () => intro(0)]);
+    const items = [...["younger", "older"].map(k => [kidLabel(k), `icons/${D.profiles[k].pics["quiet-place"]}.png`, () => openView(k)]),
+                   ["How’s my body?", src("body-ok"), () => deck("body")],
+                   ["What might help?", src("quiet-place"), () => deck("help")],
+                   ["Messages from children", src("grown-up-helps"), messages],
+                   ["Now and next", src("whats-next"), nownext],
+                   ["Body map", src("point-card"), bodymap],
+                   ["Quiet sounds", src("music"), sounds],
+                   ["About the movement ideas", src("stretch"), aboutMoves],
+                   [P().intro_title, src("look-cards"), () => intro(0)]];
+    return screen(h("h1", {}, "Grown-ups’ cards"),
+                  h("div", {class: "home"}, items.map(i => bigButton(...i))),
+                  h("div", {class: "foot"}, h("span", {}), grownUpsButton()));
   }
-  const did = didPanel();
-  screen(h("h1", {}, S.mode === "adult" ? "Grown-ups’ cards" : "My cards"),
-         did,
-         h("div", {class: "home"}, items.map(([label, ic, fn]) =>
-           h("button", {class: "big", onclick: () => { speak(label); fn(); }}, h("img", {src: `icons/${ic}.png`, alt: ""}), label))),
-         h("div", {class: "foot"}, h("span", {}, kidMode ? D.footer : ""), grownUpsButton()));
+  const p = P(), young = S.mode === "younger";
+  const moves = myMoves();
+  screen(h("h1", {class: "sr"}, "My cards"), didPanel(),
+         h("div", {class: "pair"},
+           bigButton("How I feel", src(young ? "dont-know" : "hard-to-think"), () => deck("body")),
+           bigButton("What helps", src("quiet-place"), () => deck("help"))),
+         h("h2", {class: "say"}, "Say it now"),
+         h("div", {class: "saynow"}, p.say_now.map(label => {
+           const c = findCard(label);
+           return h("button", {class: "quick", onclick: () => show([label], "say")}, icon(c.icon), h("span", {}, c.label));
+         })),
+         moves.length ? bigButton("Move", `icons/${(moves[1] || moves[0]).pic}.png`, movesPage, "wide") : null,
+         h("div", {class: "foot"}, h("button", {class: "btn", onclick: more}, "More"), grownUpsButton()));
 }
 
+function more() {
+  const items = [];
+  if (paired()) items.push(["Tell a grown-up", src("grown-up-helps"), tell]);
+  items.push(["Now and next", src("whats-next"), nownext], [D.battery.title, src("low-battery"), battery]);
+  if (S.mode === "older" || S.bodymap) items.push(["Body map", src("point-card"), bodymap]);
+  if (S.sounds) items.push(["Quiet sounds", src("music"), sounds]);
+  items.push([P().intro_title, src("look-cards"), () => intro(0)]);
+  screen(...header("More", null), h("div", {class: "home"}, items.map(i => bigButton(...i))), h("p", {class: "sub"}, D.footer));
+}
+
+// ---------- a child's cards on a grown-up's phone ----------
+const kidLabel = k => nameOf(k) ? `Show ${nameOf(k)}’s cards` : `Show the ${k} child’s cards`;
+function openView(k) {
+  DEV.views = DEV.views || {};
+  DEV.views[k] = DEV.views[k] || {mode: k, introDone: true, speak: k === "younger", askDid: false};
+  DEV.viewing = k; S = DEV.views[k]; save(); home();
+}
+function closeView() { DEV.viewing = null; S = DEV; save(); home(); }
+
 function grownUpsButton() {
+  const open = () => pin(guest() ? closeView : grownups);
   if (!kid()) return h("button", {class: "hold", onclick: grownups}, h("span", {}, "Settings"));
   // press and hold: hard to open by accident, easy for an adult who knows
   let timer = null;
@@ -147,25 +182,28 @@ function grownUpsButton() {
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
       bar.style.transition = `width ${HOLD_MS}ms linear`; requestAnimationFrame(() => { bar.style.width = "100%"; });
     }
-    timer = setTimeout(() => { stop(); pin(grownups); }, HOLD_MS);
+    timer = setTimeout(() => { stop(); open(); }, HOLD_MS);
   });
   ["pointerup", "pointerleave", "pointercancel"].forEach(ev => b.addEventListener(ev, stop));
   b.addEventListener("contextmenu", e => e.preventDefault());
-  b.addEventListener("keydown", e => { if (e.key === "Enter" && e.repeat) { stop(); pin(grownups); } });
+  b.addEventListener("keydown", e => { if (e.key === "Enter" && e.repeat) { stop(); open(); } });
   return b;
 }
 
 // ---------- decks: pick cards, then show or send ----------
-function deckCards(which) {
+function deckCards(which, all) {
   const p = P();
-  const src = (S.mode === "younger" && !S.fullDeck && p.starter) ? p.starter : p.full;
+  const from = (!S.fullDeck && !all && p.starter) ? p.starter : p.full;
+  const five = which === "help" ? S.five || [] : [];
+  const extra = from === p.full ? [] : p.full[which].filter(c => five.includes(c.label) && !from[which].some(x => x.label === c.label));
   const own = ((S.own || {})[which] || []).map(label => ({label, category: "My own", colour: "#BBBBBB", own: true}));
-  return src[which].filter(c => !c.blank && c.category !== "My choice").concat(own);
+  return from[which].filter(c => !c.blank && !isChoice(c.label)).concat(extra, own);
 }
 
-function deck(which, preset) {
-  const cards = deckCards(which);
+function deck(which, preset, feels = [], all = false) {
+  const cards = deckCards(which, all || (preset || []).some(l => !deckCards(which).some(c => c.label === l)));
   const sel = new Set(preset || []);
+  const canShowAll = S.mode === "older" && !S.fullDeck && !all;
   const five = S.mode === "older" && which === "help" ? (S.five || []) : [];
   let editing = false;
   const title = which === "body" ? P().titles.body : P().titles.help;
@@ -192,13 +230,13 @@ function deck(which, preset) {
     }
     const choices = h("div", {class: "row"}, D.choices.map(c =>
       h("button", {class: "chip", "aria-pressed": sel.has(c.label) ? "true" : "false",
-                   onclick: () => S.mode === "younger" && !editing ? show([c.label], which) : toggle(c.label)},
-        h("img", {src: `icons/${c.icon}.png`, alt: ""}), c.label)));
-    const body = [header(title, sub, null), choices];
+                   onclick: () => S.mode === "younger" && !editing ? show([c.label], which, feels) : toggle(c.label)},
+        h("img", {src: src(c.icon), alt: ""}), c.label)));
+    const body = [header(title, sub, null, feels.length ? () => ideas(feels) : null), choices];
     if (S.mode === "younger") {
-      // few cards: one grid, with the category named on each card instead of a heading per group
+      // few cards: one grid under one heading
       body.push(h("div", {class: "grid", style: null}, cards.map(c => tile(c, {selectable: true, selected: sel.has(c.label),
-                                                                              onclick: () => toggle(c.label), tag: true}))));
+                                                                              onclick: () => toggle(c.label)}))));
       groups.length = 0;
     }
     for (const [name, colour, list] of groups) {
@@ -206,12 +244,13 @@ function deck(which, preset) {
       body.push(h("div", {class: "grid"}, list.map(c => tile(c, {selectable: true, selected: editing ? (S.five || []).includes(c.label) : sel.has(c.label),
                                                                   onclick: () => toggle(c.label), star: !editing && five.includes(c.label) && name !== "My five"}))));
     }
+    if (canShowAll && !editing) body.push(h("p", {}, h("button", {class: "btn", onclick: () => deck(which, [...sel], feels, true)}, "See all my cards")));
     if (S.mode !== "younger") body.push(ownCardAdder(which, draw, cards));
     if (S.mode === "older" && which === "help")
-      body.push(h("p", {}, h("button", {class: "btn", onclick: () => { editing = !editing; draw(); }},
+      body.push(h("p", {}, h("button", {class: "btn", onclick: () => { if (canShowAll) return deck(which, [...sel], feels, true); editing = !editing; draw(); }},
                               editing ? "Finished choosing" : "Choose my five")),
                 editing ? h("p", {class: "sub"}, "Tap up to five cards you’d actually use. They go at the top.") : null);
-    if (sel.size && !editing) body.push(actionBar([...sel], which));
+    if (sel.size && !editing) body.push(actionBar([...sel], which, feels));
     app.replaceChildren(h("div", {}, ...body));
   }
   stopListening();
@@ -233,10 +272,34 @@ function ownCardAdder(which, redraw, cards) {
            h("p", {class: "hint"}, "It stays on this device only. Remove it in Settings."));
 }
 
-function actionBar(labels, what) {
+function actionBar(labels, what, feels = []) {
+  const next = kid() && what === "body";
   return h("div", {class: "actions"},
-           h("button", {class: "btn primary", onclick: () => show(labels, what)}, "Show"),
-           paired() ? h("button", {class: "btn", onclick: () => confirmSend(labels, what)}, "Send") : null);
+           next ? h("button", {class: "btn primary", onclick: () => ideas(labels)}, "I’d like…") : null,
+           h("button", {class: "btn" + (next ? "" : " primary"), onclick: () => show(labels, what, feels)}, "Show"),
+           paired() ? h("button", {class: "btn", onclick: () => confirmSend(feels.concat(labels), feels.length ? "ilike" : what)}, "Send") : null);
+}
+
+// ---------- I feel, I'd like: a few ideas from a fixed list; the app works nothing out about the child ----------
+function ideasFor(feels) {
+  const p = P(), lists = feels.map(f => p.ideas[f] || []), out = [];
+  const movement = new Set(p.moves.map(m => m.card).filter(Boolean));
+  const still = feels.some(f => p.no_moves.includes(f));   // hurting or unwell: never suggest movement
+  for (let i = 0; i < 4; i++) for (const l of lists)
+    if (l[i] && !out.includes(l[i]) && !(still && movement.has(l[i]))) out.push(l[i]);
+  return out.slice(0, 4);
+}
+function ideas(feels) {
+  const some = ideasFor(feels), fine = feels.every(f => P().fine.includes(f));
+  const go = label => show([label], "help", feels);
+  if (!some.length) return deck("help", [], feels);        // only their own words picked: go straight to the help cards
+  screen(...header("I’d like…", "Some ideas. You choose.", null, () => deck("body", feels)),
+         h("div", {class: "chosen"}, h("span", {}, "I feel"), feels.map(f => { const c = findCard(f); return h("span", {class: "chip still"}, icon(c.icon), fill(c.label)); })),
+         h("div", {class: "grid four"}, some.map(l => tile(findCard(l), {onclick: () => go(l)}))),
+         h("div", {class: "row choices"}, D.choices.map(c => h("button", {class: "chip", onclick: () => go(c.label)}, icon(c.icon), c.label)),
+           h("button", {class: "btn", onclick: () => deck("help", [], feels)}, "See all"),
+           fine ? h("button", {class: "btn primary", onclick: finished}, "I’m fine, thanks") : null));
+  speak("I’d like…");
 }
 
 function confirmSend(labels, what) {
@@ -253,25 +316,79 @@ function confirmSend(labels, what) {
 }
 
 function findCard(label) {
-  const all = [D.choices, D.nownext.cards, ...["body", "help"].map(w => deckCards(w))].flat();
+  const all = [D.choices, D.nownext.cards, ...["body", "help"].map(w => deckCards(w, true))].flat();
   return all.find(c => c.label === label) || {label, colour: "#BBBBBB"};
 }
 
-function show(labels, what) {
-  log(what, labels, "show");
-  if (what === "help" && labels.some(l => !D.choices.some(c => c.label === l))) setDid(labels);
-  const many = labels.length > 1;
-  screen(h("div", {class: "bar"}, h("button", {class: "btn primary", onclick: finished}, "Done"), h("span", {class: "grow"})),
-         h("h1", {class: "sr"}, labels.join(", ")),
-         h("div", {class: "show" + (many ? " many" : "")}, labels.map(l => {
-           const c = findCard(l);
-           return h("div", {class: "tile", c: c.colour}, icon(c.icon), h("span", {class: "lab"}, fill(c.label)));
-         })));
-  speak(labels.map(fill).join(". "));
+function show(labels, what, feels = []) {
+  const all = feels.concat(labels);
+  log(feels.length ? "ilike" : what, all, "show");
+  if (what === "help" && labels.some(l => !isChoice(l))) setDid(labels);
+  const many = all.length > 1;
+  const move = kid() && labels.length === 1 ? myMoves().find(m => m.card === labels[0]) : null;
+  const card = (l, head) => {
+    const c = findCard(l);
+    return h("div", {class: "tile", c: c.colour}, head ? h("span", {class: "head"}, head) : null, icon(c.icon), h("span", {class: "lab"}, fill(c.label)));
+  };
+  screen(h("div", {class: "bar"}, h("button", {class: "btn primary", onclick: finished}, "Done"), h("span", {class: "grow"}),
+           move ? h("button", {class: "btn", onclick: () => movePage(move)}, "Show me how") : null,
+           feels.length && paired() ? h("button", {class: "btn", onclick: () => confirmSend(all, "ilike")}, "Send") : null),
+         h("h1", {class: "sr"}, all.map(fill).join(", ")),
+         h("div", {class: "show" + (many ? " many" : "")}, feels.map(l => card(l, "I feel")),
+           labels.map(l => card(l, feels.length && !isChoice(l) ? "I’d like" : null))));
+  speak(all.map(fill).join(". "));
+}
+
+// ---------- movement ideas: a short moving picture that stops, so the moving happens off the screen ----------
+function myMoves() {
+  const list = P().moves.filter(m => !(S.hideMoves || []).includes(m.id));
+  return guest() ? list.filter(m => m.out).concat(list.filter(m => !m.out)) : list;   // out and about: ones that work anywhere first
+}
+function movesPage() {
+  screen(...header("Move", "Pick one, then put me down and have a go."),
+         h("div", {class: "grid moves"}, myMoves().map(m => h("button", {class: "tile", c: "#E69F00", onclick: () => movePage(m)},
+           h("img", {class: "pic", src: `icons/${m.pic}.png`, alt: ""}), h("span", {class: "lab"}, m.label,
+             m.out ? h("small", {}, S.mode === "younger" ? "Anywhere" : "Works anywhere") : null)))));
+}
+function movePage(m) {
+  log("move", [m.label], "open");
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const imgs = m.frames.map((f, i) => h("img", {src: `icons/${f}.png`, alt: i ? "" : m.label}));
+  const stage = h("div", {class: "stage" + (still ? " both" : "")}, imgs);
+  const say = h("p", {class: "sub now"}), again = h("button", {class: "btn"}, "Show me again");
+  const stop = () => { stopMove(); say.textContent = "Now put me down and have a go."; again.hidden = false; };
+  function play() {
+    let i = 0;
+    const until = Date.now() + MOVE_MS;
+    imgs[0].classList.add("on"); imgs[1].classList.remove("on");
+    say.textContent = ""; again.hidden = true;
+    moveTimer = setInterval(() => {
+      if (Date.now() >= until) return stop();
+      i = 1 - i; imgs[i].classList.add("on"); imgs[1 - i].classList.remove("on");
+    }, FRAME_MS);
+  }
+  again.addEventListener("click", () => { speak(m.line); play(); });
+  screen(...header(m.label, null, h("button", {class: "btn primary", onclick: finished}, "Done"), movesPage),
+         h("div", {class: "move"}, stage, h("p", {class: "line"}, m.line), m.safe ? h("p", {class: "safe"}, m.safe) : null, say, again));
+  if (still) { say.textContent = "Now put me down and have a go."; again.hidden = true; } else play();
+  speak(m.label + ". " + m.line);
+}
+function stopMove() { clearInterval(moveTimer); moveTimer = null; }
+function aboutMoves() {
+  screen(...header("About the movement ideas", null),
+         h("div", {class: "panel"},
+           h("p", {}, "These are ordinary ways to move, push and stretch, like the ideas NHS children’s therapy teams share with families. They aren’t treatment, and they aren’t made for your child."),
+           h("p", {}, "The evidence that sensory activities change how children feel or behave is limited. So go by your child: keep what they like, drop what doesn’t help."),
+           h("ul", {}, ["Offer, don’t insist. No is a fine answer.", "Do the first few together.",
+                        "Stop if anything hurts, or if your child feels dizzy or unwell.",
+                        "If your child has a health condition, an injury or loose joints, check with their GP or therapist first.",
+                        "The picture stops after 20 seconds, so your child looks up and moves."].map(t => h("li", {}, t))),
+           h("p", {}, "You can hide any idea in each child’s settings.")));
 }
 
 function finished() {
   if (S.mode === "adult") return home();
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
   screen(h("div", {class: "done"}, h("h1", {}, "Done."), h("p", {}, "You can put me down now."),
            h("button", {class: "btn", onclick: home}, "Home")));
 }
@@ -280,7 +397,7 @@ function finished() {
 function setDid(labels) {
   const want = S.mode === "older" ? S.askDid !== false : !!S.askDid;
   if (!want) return;
-  S.did = {labels: labels.filter(l => !D.choices.some(c => c.label === l)), t: Date.now()};
+  S.did = {labels: labels.filter(l => !isChoice(l)), t: Date.now()};
   save();
 }
 function didPanel() {
@@ -310,7 +427,7 @@ async function send(labels, what) {
   }
   const t = topic(S.code);
   const titles = {body: "How my body feels", help: "What might help", battery: "My battery", bodymap: "Body map",
-                  tell: "Message", nownext: "Now and next"};
+                  tell: "Message", nownext: "Now and next", ilike: "I feel, I’d like"};
   const msg = {
     topic: t,
     // no names and no typed words leave the device: the grown-up knows whose device it is from the code
@@ -356,7 +473,7 @@ function listen(t, since, onMessage) {
     setTimeout(stopListening, 30 * 60000);
   } catch (e) { listener = null; }
 }
-function stopListening() { if (listener) { listener.close(); listener = null; } }
+function stopListening() { stopMove(); if (listener) { listener.close(); listener = null; } }
 
 function ownLabels() { return new Set(Object.values(S.own || {}).flat()); }
 
@@ -462,7 +579,7 @@ function battery() {
       h("div", {class: "cell", "aria-hidden": "true"}, [0, 1, 2].map(j => h("div", {class: "lvl" + (j <= i ? "" : " off")}))), lab));
     opts.push(h("button", {class: "batt", "aria-pressed": sel === B.not_sure.label ? "true" : "false",
                            onclick: () => { sel = B.not_sure.label; speak(sel); draw(); }},
-                h("img", {src: `icons/${B.not_sure.icon}.png`, alt: ""}), B.not_sure.label));
+                h("img", {src: src(B.not_sure.icon), alt: ""}), B.not_sure.label));
     app.replaceChildren(h("div", {}, ...header(B.title, B.subtitle),
       h("div", {class: "batteries"}, opts),
       h("p", {}, h("button", {class: "btn", onclick: () => deck("help")}, B.pocket)),
@@ -614,16 +731,16 @@ function pin(then, setting) {
     if (setting) {
       if (!first) { first = hh; entered = ""; msg.textContent = "Type it again."; dots.textContent = "○○○○"; return; }
       if (first !== hh) { first = null; entered = ""; msg.textContent = "They didn’t match. Choose a PIN again."; dots.textContent = "○○○○"; return; }
-      S.pinHash = hh; save(); return then();
+      DEV.pinHash = hh; save(); return then();
     }
-    if (Date.now() < (S.pinWait || 0)) { entered = ""; dots.textContent = "○○○○"; msg.textContent = "Wait a minute, then try again."; return; }
-    if (hh === S.pinHash) { S.pinFails = 0; save(); return then(); }
-    S.pinFails = (S.pinFails || 0) + 1;
-    if (S.pinFails >= 5) { S.pinFails = 0; S.pinWait = Date.now() + 60000; }
+    if (Date.now() < (DEV.pinWait || 0)) { entered = ""; dots.textContent = "○○○○"; msg.textContent = "Wait a minute, then try again."; return; }
+    if (hh === DEV.pinHash) { DEV.pinFails = 0; save(); return then(); }
+    DEV.pinFails = (DEV.pinFails || 0) + 1;
+    if (DEV.pinFails >= 5) { DEV.pinFails = 0; DEV.pinWait = Date.now() + 60000; }
     save();
     entered = ""; dots.textContent = "○○○○"; msg.textContent = "Not that one. Try again.";
   }
-  if (!setting && !S.pinHash) return kid() ? pin(then, true) : then();
+  if (!setting && !DEV.pinHash) return kid() && !guest() ? pin(then, true) : then();
   document.body.className = "adult";
   screen(...header("Grown-ups", null), msg, dots,
          h("div", {class: "keypad"}, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "‹"].map(k =>
@@ -634,9 +751,14 @@ function pin(then, setting) {
 function grownups() {
   document.body.className = "adult";
   const rows = (S.log || []).slice().reverse().slice(0, 60);
-  screen(...header("Grown-ups", "Settings for this device. Nothing here leaves it."),
+  screen(...header("Grown-ups", guest() ? `Settings for ${nameOf(S.mode) || `the ${S.mode} child`}’s cards on this phone. Nothing here leaves it.` : "Settings for this device. Nothing here leaves it."),
          h("div", {class: "row"}, h("button", {class: "btn", onclick: () => setup(false)}, "Change settings"),
-           kid() ? h("button", {class: "btn", onclick: () => pin(grownups, true)}, "Change PIN") : null),
+           guest() ? null : h("button", {class: "btn", onclick: () => pin(grownups, true)}, DEV.pinHash ? "Change PIN" : "Set a PIN"),
+           guest() ? h("button", {class: "btn primary", onclick: closeView}, "Back to the grown-ups’ side") : null),
+         S.mode === "adult" ? [h("h2", {}, "The children’s cards on this phone"),
+           h("p", {class: "sub"}, "To come back from a child’s cards, press and hold “Grown-ups” at the bottom. It only asks for a PIN if you set one."),
+           h("div", {class: "row"}, ["younger", "older"].map(k => h("button", {class: "btn", onclick: () => { openView(k); grownups(); }},
+             nameOf(k) ? `Settings for ${nameOf(k)}’s cards` : `Settings for the ${k} child’s cards`)))] : null,
          paired() ? h("p", {}, h("button", {class: "btn", onclick: () => send(["Test message: please ignore"], "tell")}, "Send a test message"),
                       h("span", {class: "sub"}, " Check it arrives on your phone while it’s locked.")) : null,
          h("h2", {}, "My own cards on this device"),
@@ -649,9 +771,9 @@ function grownups() {
              h("td", {}, `${r.what} (${r.how})`), h("td", {}, r.labels.map(fill).join(", ")))))
            : h("p", {class: "sub"}, "Nothing yet."))
            : h("p", {class: "sub"}, "History is off. Turn it on in settings to see what gets picked and what helps."),
-         h("h2", {}, "Delete everything"),
+         guest() ? null : [h("h2", {}, "Delete everything"),
          h("p", {class: "sub"}, "Removes all settings, own cards, history and the message code from this device."),
-         h("button", {class: "btn", onclick: wipe}, "Delete everything on this device"));
+         h("button", {class: "btn", onclick: wipe}, "Delete everything on this device")]);
 }
 function ownAdmin() {
   if (S.mode !== "younger") return null;
@@ -666,18 +788,18 @@ function wipe() {
   if (!b) {
     app.querySelector("div").append(h("p", {class: "wipe-confirm"}, h("button", {class: "btn primary", onclick: () => {
       try { localStorage.removeItem(STORE); } catch (e) { /* nothing to remove */ }
-      S = {}; stopSound(true); setup(true);
+      DEV = S = {}; stopSound(true); setup(true);
     }}, "Yes, delete everything")));
   }
 }
 
 function setup(first) {
   document.body.className = "adult";
-  const draft = Object.assign({mode: "younger", name: "", other: "", code: "", speak: false, fullDeck: false,
+  const draft = Object.assign({mode: "younger", name: "", other: "", code: "", speak: undefined, fullDeck: false, names: {}, hideMoves: [],
                                history: false, askDid: undefined, bodymap: false, sounds: false}, S);
   const modes = [["younger", "Younger child", "Big pictures, fewer cards, simple words"],
-                 ["older", "Older child", "Words first, all the cards, “My five”, Did it help?"],
-                 ["adult", "Grown-up", "Grown-ups’ cards, and messages from the children’s devices"]];
+                 ["older", "Older child", "Words first, smaller pictures, “My five”, Did it help?"],
+                 ["adult", "Grown-up", "Both children’s cards for when you’re out, grown-ups’ cards, and messages from the children’s devices"]];
   const err = h("p", {class: "sub", role: "alert"});
   const field = (label, key, hint, attrs = {}) => [h("label", {for: "f-" + key}, label),
     h("input", Object.assign({id: "f-" + key, type: "text", value: draft[key] || "", maxlength: 40, autocomplete: "off",
@@ -687,26 +809,36 @@ function setup(first) {
     h("span", {}, label, hint ? h("span", {class: "hint", style: null}, " " + hint) : null));
   function draw() {
     const isKid = draft.mode !== "adult";
+    if (draft.speak === undefined && draft.mode === "younger") draft.speak = true;
+    const hide = new Set(draft.hideMoves || []);
     screen(first ? h("h1", {}, "Set up this device") : h("div", {}, ...header("Settings", null)),
       first ? h("p", {class: "sub"}, "For a grown-up. Takes two minutes. Everything you type stays on this device.") : null,
       h("div", {class: "form"},
-        h("label", {}, "Who uses this device?"),
-        h("div", {class: "opts"}, modes.map(([m, lab, hint]) => h("button", {class: "opt", "aria-pressed": draft.mode === m ? "true" : "false",
-                                                                          onclick: () => { draft.mode = m; draw(); }}, lab, h("br"), h("small", {}, hint)))),
+        guest() ? null : h("label", {}, "Who uses this device?"),
+        guest() ? null : h("div", {class: "opts"}, modes.map(([m, lab, hint]) => h("button", {class: "opt", "aria-pressed": draft.mode === m ? "true" : "false",
+                                                                          onclick: () => { if (draft.mode !== m) draft.speak = m === "younger"; draft.mode = m; draw(); }}, lab, h("br"), h("small", {}, hint)))),
         isKid ? [
-          field("Brother’s or sister’s name (optional)", "other", "Used in a couple of cards. Leave blank for “your brother or sister”."),
-          field("Message code from the grown-up’s phone (optional)", "code",
+          guest() ? null : field("Brother’s or sister’s name (optional)", "other", "Used in a couple of cards. Leave blank for “your brother or sister”."),
+          guest() ? null : field("Message code from the grown-up’s phone (optional)", "code",
                 "On the grown-up’s phone, open this app in Grown-up mode, then Messages from children, then Add a child’s device. Type or paste the code here. Leave blank to turn messages off.",
                 {autocapitalize: "none", spellcheck: "false", placeholder: "abcd-efgh-…"}),
           h("label", {}, "Options"),
           box("Read cards out loud when tapped", "speak", "(uses the device’s own voice)"),
-          draft.mode === "younger" ? box("Show all the cards, not just the starter set", "fullDeck") : null,
+          box("Show all the cards, not just the starter set", "fullDeck", "(some still have older pictures)"),
           draft.mode === "younger" ? box("Show the body map", "bodymap") : null,
           box("Show quiet sounds", "sounds", "(off unless you tick it)"),
           box("Ask “Did it help?” afterwards", "askDid", draft.mode === "older" ? "(on unless you untick it)" : null),
-          box("Keep a history on this device", "history", "(only a grown-up with the PIN can see it)"),
+          box("Keep a history on this device", "history", "(only in this grown-ups’ area)"),
+          h("label", {}, "Movement ideas to show"),
+          D.profiles[draft.mode].moves.map(m => h("label", {class: "check"},
+            h("input", {type: "checkbox", checked: !hide.has(m.id), onchange: e => { e.target.checked ? hide.delete(m.id) : hide.add(m.id); draft.hideMoves = [...hide]; }}),
+            h("span", {}, m.label, m.safe ? h("span", {class: "hint"}, " " + m.safe) : null))),
         ] : [
-          h("p", {class: "hint"}, "You’ll get the grown-ups’ cards, and can pair each child’s device under Messages from children."),
+          ["younger", "older"].map(k => [h("label", {for: "n-" + k}, `${k === "younger" ? "Younger" : "Older"} child’s name (optional)`),
+            h("input", {id: "n-" + k, type: "text", value: (draft.names || {})[k] || "", maxlength: 30, autocomplete: "off",
+                        oninput: e => { draft.names = Object.assign({}, draft.names, {[k]: e.target.value.trim()}); }})]),
+          h("p", {class: "hint"}, "Only used on this phone, to label each child’s cards."),
+          h("p", {class: "hint"}, "You’ll get both children’s cards for when you’re out, the grown-ups’ cards, and can pair each child’s device under Messages from children."),
         ],
         err,
         h("p", {}, h("button", {class: "btn primary", onclick: done}, first ? "Next" : "Save"),
@@ -720,9 +852,10 @@ function setup(first) {
     const changedMode = draft.mode !== S.mode;
     if (changedMode) { draft.introDone = false; draft.nn = null; draft.did = null; }
     delete draft.name;
-    const commit = () => { S = Object.assign(draft, {pinHash: S.pinHash}); save(); };
+    if (guest()) { Object.assign(S, draft, {code: ""}); save(); return grownups(); }
+    const commit = () => { DEV = S = Object.assign(draft, {pinHash: DEV.pinHash, viewing: null}); save(); };
     // a child's device is only saved once its PIN is confirmed, so nobody else can claim the PIN later
-    if (draft.mode !== "adult" && !S.pinHash) return pin(() => { commit(); S.introDone ? home() : intro(0); }, true);
+    if (draft.mode !== "adult" && !DEV.pinHash) return pin(() => { commit(); S.introDone ? home() : intro(0); }, true);
     commit();
     if (kid() && !S.introDone) return intro(0);
     home();
